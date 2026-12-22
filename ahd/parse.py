@@ -175,7 +175,8 @@ def _location(a: dict[str, Any], name_field: str, state_field: str) -> _Location
     name = _text(a.get(name_field))
     state = _text(a.get(state_field))
     lat, lon = a.get("LAT"), a.get("LON")
-    if name is None or state is None or lat is None or lon is None:
+    # Zero is a placeholder: no US property is on the equator or prime meridian.
+    if name is None or state is None or not lat or not lon:
         return None
     return _Location(
         name=name,

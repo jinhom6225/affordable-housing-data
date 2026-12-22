@@ -8,7 +8,7 @@ import os
 import re
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,7 +43,7 @@ _PARSERS: Final[dict[str, Callable[[Record], Any]]] = {
     "pha": parse.parse_pha,
     "public_housing": parse.parse_public_housing,
 }
-_EMAIL: Final = re.compile(rb"[\w.+-]+@[\w-]+\.\w")
+_EMAIL: Final = re.compile(r"[\w.+-]+@[\w-]+\.\w")
 
 Fetch = Callable[[arcgis.LayerSpec, str], list[Record]]
 
@@ -103,23 +103,37 @@ def run(
     gazetteer_path: Path,
     now: datetime,
     fetch: Fetch = arcgis.fetch_layer,
+    accept_drop: Collection[str] = (),
 ) -> dict[str, Any]:
     """Download every layer and publish the files that changed.
 
     Nothing under ``docs`` is touched unless every layer was downloaded and
     every guard passed.
 
+    Args:
+        paths: Output location.
+        gazetteer_path: Census ZCTA Gazetteer file.
+        now: Time to record in changed files.
+        fetch: Downloads all rows of a layer.
+        accept_drop: States whose own count may fall. One that has no data left
+            is removed from the index and its file is deleted.
+
     Returns:
-        Statistics of the run; ``unchanged`` is true if no file was written.
+        Statistics of the run; ``unchanged`` is true if no file was written or
+        removed.
 
     Raises:
         ArcgisError: A layer could not be downloaded.
         GuardError: A result is empty, much smaller than the published one or
-            contains an e-mail address, or the published index is unreadable.
-        ValueError: The gazetteer is malformed.
+            contains an e-mail address, or the published index is unusable.
+        ValueError: The gazetteer is malformed or ``accept_drop`` has an
+            unknown state.
     """
+    unknown = sorted(set(accept_drop) - STATES)
+    if unknown:
+        raise ValueError(f"unknown state in accept_drop: {', '.join(unknown)}")
     gazetteer = read_gazetteer(gazetteer_path)
-    previous = _previous_entries(paths.docs / INDEX)
+    previous = _previous_entries(paths.docs)
     layers: dict[str, list[Record]] = {}
     layer_stats: dict[str, dict[str, Any]] = {}
     for key, spec in arcgis.LAYERS.items():
@@ -129,13 +143,23 @@ def run(
     merged, lihtc = dedupe_lihtc(subsidized, layers["lihtc"])
     places = [*merged, *layers["public_housing"], *lihtc]
     states = _by_state(places, layers["pha"])
-    _guard_totals(states, previous)
+    _guard_totals(states, previous, accept_drop)
+    _reject_emails([*places, *layers["pha"]])
 
     zip_table = build_zip_table(gazetteer, [*places, *layers["pha"]])
+    old_zips = _read(paths.docs / ZIPS)
+    old_zip_count = None if old_zips is None else len(old_zips.splitlines())
+    guard("zips.csv", len(zip_table), old_zip_count)
+
     files = _changed_files(paths.docs, states, format_zip_table(zip_table), now)
+    gone = sorted(set(accept_drop) - {data.state for data in states})
+    removed = [s for s in gone if (paths.docs / _state_file(s)).exists()]
     _publish(paths.docs, files)
+    # Only now, so that the published index never lists a missing file.
+    for state in removed:
+        (paths.docs / _state_file(state)).unlink()
     return {
-        "unchanged": not files,
+        "unchanged": not files and not removed,
         "filesWritten": len(files),
         "states": len(states),
         "places": len(places),
@@ -143,6 +167,7 @@ def run(
         "counts": _national(state.counts() for state in states),
         "added202": len(subsidized) - len(layers["multifamily"]),
         "mergedLihtc": len(layers["lihtc"]) - len(lihtc),
+        "removedStates": removed,
         "phaOnlyStates": [state.state for state in states if not state.places],
         "layers": layer_stats,
     }
@@ -194,18 +219,27 @@ def _by_state(places: list[Record], phas: list[Record]) -> list[_StateData]:
     ]
 
 
-def _previous_entries(path: Path) -> dict[str, Any]:
+def _state_file(state: str) -> str:
+    """Return the path of a state file below ``docs``."""
+    return f"v1/states/{state}.json"
+
+
+def _previous_entries(docs: Path) -> dict[str, Any]:
     """Return the published index entries by state, empty before the first run.
 
     Raises:
-        GuardError: The index exists but is unusable, so nothing can be compared.
+        GuardError: Files were published but the index is missing or unusable,
+            so nothing can be compared.
     """
+    path = docs / INDEX
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
+        if any((docs / "v1" / "states").glob("*.json")):
+            raise GuardError(f"{path} is missing but state files exist") from None
         return {}
     try:
-        return {
+        entries = {
             entry["state"]: {
                 "count": int(entry["count"]),
                 "counts": {k: int(entry["counts"][k]) for k in (*KINDS, "phas")},
@@ -214,12 +248,20 @@ def _previous_entries(path: Path) -> dict[str, Any]:
         }
     except (ValueError, KeyError, TypeError) as error:
         raise GuardError(f"previous index {path} is unreadable: {error!r}") from error
+    if not entries:
+        raise GuardError(f"previous index {path} lists no states")
+    return entries
 
 
-def _guard_totals(states: list[_StateData], previous: dict[str, Any]) -> None:
-    """Compare every state and every national total with the published index."""
+def _guard_totals(
+    states: list[_StateData], previous: dict[str, Any], accept_drop: Collection[str]
+) -> None:
+    """Compare every state and every national total with the published index.
+
+    States in ``accept_drop`` count only towards the national totals.
+    """
     current = {data.state: data for data in states}
-    for state in sorted(current.keys() | previous.keys()):
+    for state in sorted((current.keys() | previous.keys()) - set(accept_drop)):
         old = previous[state]["count"] if state in previous else None
         data = current.get(state)
         # A state with authorities only never had places to lose.
@@ -230,6 +272,19 @@ def _guard_totals(states: list[_StateData], previous: dict[str, Any]) -> None:
     old_totals = _national(entry["counts"] for entry in previous.values())
     for kind, total in totals.items():
         guard(f"national {kind}", total, old_totals[kind] if previous else None)
+
+
+def _reject_emails(records: list[Record]) -> None:
+    """Raise ``GuardError`` if a record holds an e-mail address.
+
+    The message names the record only: logs may be public.
+    """
+    for record in records:
+        if _EMAIL.search(json.dumps(record, ensure_ascii=False)):
+            record_id = record.get("id") or record["code"]
+            if _EMAIL.search(record_id):
+                record_id = f"a {record['state']} record"
+            raise GuardError(f"{record_id}: contains an e-mail address")
 
 
 def _national(counts: Iterable[dict[str, int]]) -> dict[str, int]:
@@ -248,14 +303,14 @@ def _changed_files(
     contents = {**_STATIC_FILES, ZIPS: zips.encode()}
     entries = []
     for data in states:
-        file = f"states/{data.state}.json"
+        path = _state_file(data.state)
         body = {"state": data.state, "places": data.places, "phas": data.phas}
-        raw = _render_or_keep(docs / "v1" / file, body, generated_at)
-        contents[f"v1/{file}"] = raw
+        raw = _render_or_keep(docs / path, body, generated_at)
+        contents[path] = raw
         entries.append(
             {
                 "state": data.state,
-                "file": file,
+                "file": path.removeprefix("v1/"),
                 "bytes": len(raw),
                 "count": len(data.places),
                 "counts": data.counts(),
@@ -263,9 +318,6 @@ def _changed_files(
                 "bbox": bbox(data.places or data.phas),
             }
         )
-    for name, raw in contents.items():
-        if _EMAIL.search(raw):
-            raise GuardError(f"{name}: contains an e-mail address")
 
     changed = {
         name: raw for name, raw in contents.items() if _read(docs / name) != raw

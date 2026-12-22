@@ -47,20 +47,29 @@ def build_zip_table(
 ) -> list[ZipRow]:
     """Add a state to every ZIP code, in ZIP order.
 
-    The state is the most common one among the records whose ZIP starts with the
-    same three digits. Without such records it is the state of the nearest one.
+    The state is the most common one among the records with that ZIP, else among
+    those whose ZIP starts with the same three digits, else that of the nearest
+    record.
     Ties go to the first state code in alphabetical order.
     """
     counts: defaultdict[str, Counter[str]] = defaultdict(Counter)
     for record in records:
         if _ZIP.fullmatch(record["zip"]):
-            counts[record["zip"][:3]][record["state"]] += 1
+            for key in (record["zip"], record["zip"][:3]):
+                counts[key][record["state"]] += 1
     majority = {
-        prefix: min(states, key=lambda state: (-states[state], state))
-        for prefix, states in counts.items()
+        key: min(states, key=lambda state: (-states[state], state))
+        for key, states in counts.items()
     }
     return [
-        (code, lat, lon, majority.get(code[:3]) or _nearest_state(lat, lon, records))
+        (
+            code,
+            lat,
+            lon,
+            majority.get(code)
+            or majority.get(code[:3])
+            or _nearest_state(lat, lon, records),
+        )
         for code, lat, lon in sorted(gazetteer_rows)
     ]
 

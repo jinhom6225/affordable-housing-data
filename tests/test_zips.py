@@ -65,6 +65,16 @@ class BuildZipTableTest(unittest.TestCase):
             ],
         )
 
+    def test_exact_zip_majority_wins_over_prefix(self) -> None:
+        records = [
+            *(make_place(zip="96910", state="GU") for _ in range(3)),
+            *(make_place(zip="96950", state="MP") for _ in range(2)),
+            make_place(zip="96950", state="GU"),
+        ]
+        gazetteer = [("96950", 15.2, 145.8), ("96999", 13.4, 144.8)]
+        table = build_zip_table(gazetteer, records)
+        self.assertEqual([row[3] for row in table], ["MP", "GU"])
+
     def test_majority_tie_takes_first_state_code(self) -> None:
         records = [make_place(zip="86515", state=s) for s in ("NM", "AZ")]
         table = build_zip_table([("86500", 35.0, -109.0)], records)

@@ -197,6 +197,10 @@ class SkipTest(unittest.TestCase):
         self.assert_skipped("LAT", (None,))
         self.assert_skipped("LON", (None,))
 
+    def test_zero_coordinate_means_missing(self) -> None:
+        self.assert_skipped("LAT", (0, 0.0))
+        self.assert_skipped("LON", (0, 0.0))
+
     def test_parse_skips_missing_name_state_or_id(self) -> None:
         for key in ("name", "state", "id"):
             self.assert_skipped(key, (None, "", "   "))

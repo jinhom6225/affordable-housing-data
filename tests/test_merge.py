@@ -75,6 +75,56 @@ class DedupeLihtcTest(unittest.TestCase):
             make_place(name="Oak Apartments"), lihtc(name="Elm Apartments LP"), False
         )
 
+    def test_near_ignores_words_that_are_not_distinctive(self) -> None:
+        cases = {
+            "generic word": ("Paloma Terrace", "Broadwood Terrace"),
+            "plural": ("Olga Villages", "UCC Villages"),
+            "roman numeral": ("Lumien II", "Cedar View II"),
+            "long roman numeral": ("Samuel Phase XIII", "Malcolm Phase XIII"),
+            "number": ("Oak 100", "Elm 100"),
+            "direction": ("Manor South", "Weinberg South"),
+            "single letter": ("Oak B", "Elm B"),
+            "own city": ("Deer Path of Los Angeles", "Heritage Los Angeles"),
+        }
+        for label, (credit, subsidized) in cases.items():
+            with self.subTest(label):
+                self.assert_merged(
+                    make_place(name=subsidized), lihtc(name=credit), merged=False
+                )
+
+    def test_near_ignores_the_city_of_either_record(self) -> None:
+        names = {"name": "Huntley Deer Path"}, {"name": "Huntley Woods"}
+        for one, other in (("Huntley", "Chicago"), ("Chicago", "Huntley")):
+            with self.subTest(credit_city=one):
+                self.assert_merged(
+                    make_place(**names[1], city=other),
+                    lihtc(**names[0], city=one),
+                    merged=False,
+                )
+
+    def test_near_merges_equal_names_without_distinctive_words(self) -> None:
+        self.assert_merged(make_place(name="THE PLAZA"), lihtc(name="Plaza Apts"), True)
+        self.assert_merged(
+            make_place(name="Los Angeles Manor II"),
+            lihtc(name="LOS ANGELES MANOR II LP"),
+            merged=True,
+        )
+
+    def test_near_names_of_stopwords_only_do_not_match(self) -> None:
+        self.assert_merged(make_place(name="The Apts"), lihtc(name="Housing LP"), False)
+
+    def test_words_spelled_with_roman_letters_stay_distinctive(self) -> None:
+        self.assert_merged(
+            make_place(name="Dix Towers"), lihtc(name="Dix Plaza"), True
+        )
+
+    def test_address_rule_ignores_names(self) -> None:
+        self.assert_merged(
+            make_place(name="Paloma Terrace"),
+            lihtc(name="Broadwood Terrace", address="1 Main St"),
+            merged=True,
+        )
+
     def test_fifty_metre_limit(self) -> None:
         # Longitude is checked at a high latitude, where degrees are shortest.
         lon_metre = METRE / 0.32557  # cos(71 degrees)

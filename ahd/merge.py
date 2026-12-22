@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections import defaultdict
 from collections.abc import Iterable
 from typing import Any, Final
@@ -14,6 +15,18 @@ NEAR_METRES: Final = 50.0
 # At least 50 m of longitude up to 77 degrees north, so that a match is always
 # in the same or an adjacent cell. The northernmost US town is at 71 degrees.
 _CELL_DEGREES: Final = 0.002
+
+# Words that many unrelated properties have in their names.
+_GENERIC_WORDS: Final = frozenset(
+    "MANOR MANORS VILLAGE VILLAGES VILLA VILLAS PLAZA TOWER TOWERS PHASE HOUSE "
+    "HOUSES PLACE COURT COURTS TERRACE GARDEN GARDENS SENIOR SENIORS ELDERLY "
+    "PARK SQUARE COMMONS ESTATES HEIGHTS CENTER CENTRE RESIDENCE RESIDENCES "
+    "COMMUNITY LIVING AFFORDABLE FAMILY LTD LIMITED PARTNERSHIP ASSOCIATES "
+    "NORTH SOUTH EAST WEST AND AT ON IN FOR NEW STREET ST AVENUE AVE".split()
+)
+# A number, a single letter or a roman numeral up to 39. Higher numerals are
+# left out because DIX and similar are names.
+_NUMBERING: Final = re.compile(r"[0-9]+|[A-Z]|X{0,3}(?:IX|IV|V?I{0,3})")
 
 Record = dict[str, Any]
 _Cell = tuple[int, int]
@@ -48,7 +61,7 @@ def find_lihtc_matches(
     """Map tax credit ids to the subsidized id and the rule that matched.
 
     The rule is ``address`` (same address and ZIP code) or ``near`` (within
-    50 m and at least one distinctive name word in common). An address match
+    50 m with matching names, see ``_names_match``). An address match
     wins over a near one, then the nearest place, then the lowest id.
     """
     by_address: defaultdict[tuple[str, str], list[Record]] = defaultdict(list)
@@ -89,16 +102,31 @@ def _cell(place: Record) -> _Cell:
 def _near_candidates(
     credit: Record, by_cell: dict[_Cell, list[Record]]
 ) -> Iterable[Record]:
-    """Yield places within 50 m that share a name word."""
-    tokens = name_tokens(credit["name"])
+    """Yield places within 50 m with a matching name."""
     row, column = _cell(credit)
     for near_row in range(row - 1, row + 2):
         for near_column in range(column - 1, column + 2):
             for place in by_cell.get((near_row, near_column), ()):
-                if _distance(credit, place) <= NEAR_METRES and (
-                    tokens & name_tokens(place["name"])
+                if _distance(credit, place) <= NEAR_METRES and _names_match(
+                    credit, place
                 ):
                     yield place
+
+
+def _names_match(a: Record, b: Record) -> bool:
+    """Return whether two neighbours have the same name or share a telling word.
+
+    Generic housing words, numbering and the words of either city do not count
+    as telling, but names with exactly the same words always match.
+    """
+    a_words, b_words = name_tokens(a["name"]), name_tokens(b["name"])
+    if a_words == b_words:
+        return bool(a_words)
+    cities = name_tokens(a["city"]) | name_tokens(b["city"])
+    return any(
+        not _NUMBERING.fullmatch(word)
+        for word in (a_words & b_words) - _GENERIC_WORDS - cities
+    )
 
 
 def _nearest(origin: Record, places: Iterable[Record]) -> Record | None:

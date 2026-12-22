@@ -25,6 +25,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gazetteer", type=Path, required=True)
     parser.add_argument("--docs", type=Path, default=ROOT / "docs")
+    parser.add_argument(
+        "--accept-drop",
+        action="append",
+        default=[],
+        metavar="ST",
+        help="accept that this state lost records or disappeared; repeatable",
+    )
     parser.add_argument("--verbose", action="store_true", help="log each layer")
     args = parser.parse_args()
 
@@ -40,6 +47,7 @@ def main() -> int:
             gazetteer_path=args.gazetteer,
             now=datetime.now(UTC),
             fetch=fetch,
+            accept_drop=args.accept_drop,
         )
     except (arcgis.ArcgisError, build.GuardError, OSError, ValueError) as error:
         print(f"failed: {type(error).__name__}: {error}", file=sys.stderr)

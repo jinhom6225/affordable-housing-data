@@ -39,6 +39,21 @@ def layer_rows() -> Rows:
     return {key: fixture_rows(f"{key}_page.json") for key in LAYERS}
 
 
+def rows_without(state: str) -> Rows:
+    """Return the fixture rows without one state."""
+    return {
+        key: [r for r in layer if r.get("STD_ST", r.get("PROJ_ST")) != state]
+        for key, layer in layer_rows().items()
+    }
+
+
+def with_guam() -> Rows:
+    """Return the fixture rows plus one tax credit place in Guam."""
+    rows = layer_rows()
+    rows["lihtc"].append({**rows["lihtc"][0], "HUD_ID": "GUA1", "PROJ_ST": "GU"})
+    return rows
+
+
 class GuardTest(unittest.TestCase):
     def test_guard(self) -> None:
         with self.assertRaises(GuardError):
@@ -75,7 +90,12 @@ class RunTest(unittest.TestCase):
         self.v1 = self.docs / "v1"
 
     def run_build(
-        self, rows: Rows | None = None, now: datetime = FIRST, fail: str = ""
+        self,
+        rows: Rows | None = None,
+        now: datetime = FIRST,
+        fail: str = "",
+        accept_drop: tuple[str, ...] = (),
+        gazetteer: Path = GAZETTEER,
     ) -> dict[str, Any]:
         by_name = {LAYERS[key].name: r for key, r in (rows or layer_rows()).items()}
 
@@ -86,7 +106,11 @@ class RunTest(unittest.TestCase):
             return by_name[spec.name]
 
         return build.run(
-            build.Paths(self.docs), fetch=fetch, gazetteer_path=GAZETTEER, now=now
+            build.Paths(self.docs),
+            fetch=fetch,
+            gazetteer_path=gazetteer,
+            now=now,
+            accept_drop=accept_drop,
         )
 
     def snapshot(self) -> dict[str, tuple[bytes, int]]:
@@ -187,6 +211,19 @@ class RunTest(unittest.TestCase):
         rows["multifamily"][0]["MGMT_AGENT_ORG_NAME"] = "jane.doe@example.org"
         self.assert_guard_keeps_files(rows, "e-mail")
 
+    def test_email_error_names_the_record_not_the_value(self) -> None:
+        for key, field, record_id in (
+            ("multifamily", "MGMT_AGENT_ORG_NAME", "mf:800000040"),
+            ("pha", "FORMAL_PARTICIPANT_NAME", "NJ071"),
+        ):
+            rows = layer_rows()
+            rows[key][0][field] = "jane.doe@example.org"
+            with self.subTest(layer=key), self.assertRaises(GuardError) as caught:
+                self.run_build(rows)
+            self.assertIn(record_id, str(caught.exception))
+            self.assertNotIn("jane", str(caught.exception))
+            self.assertNotIn("example", str(caught.exception))
+
     def test_unchanged_states_not_rewritten(self) -> None:
         self.run_build()
         before = self.snapshot()
@@ -218,6 +255,7 @@ class RunTest(unittest.TestCase):
 
     def test_interrupted_replace_is_repaired_by_next_run(self) -> None:
         self.run_build()
+        old_index = (self.v1 / "index.json").read_bytes()
         rows = layer_rows()
         rows["pha"][0]["FORMAL_PARTICIPANT_NAME"] = "New Name"
         real_replace = build.os.replace
@@ -230,6 +268,8 @@ class RunTest(unittest.TestCase):
         with mock.patch.object(build.os, "replace", replace):
             with self.assertRaises(OSError):
                 self.run_build(rows, now=LATER)
+        self.assertEqual((self.v1 / "index.json").read_bytes(), old_index)
+        self.assertIn("New Name", (self.v1 / "states" / "NJ.json").read_text())
         self.assertEqual([p.name for p in self.root.iterdir()], ["docs"])
         self.run_build(rows, now=LATER)
         for entry in self.index()["states"]:
@@ -244,11 +284,86 @@ class RunTest(unittest.TestCase):
 
     def test_state_missing_from_new_result_fails(self) -> None:
         self.run_build()
-        rows = {
-            key: [r for r in layer if r.get("STD_ST", r.get("PROJ_ST")) != "NJ"]
-            for key, layer in layer_rows().items()
-        }
-        self.assert_guard_keeps_files(rows, "NJ")
+        self.assert_guard_keeps_files(rows_without("NJ"), "NJ")
+
+    def test_accepted_drop_removes_a_state_without_data(self) -> None:
+        self.run_build(with_guam())
+        before = self.snapshot()
+        with self.assertRaisesRegex(GuardError, "GU"):
+            self.run_build(now=LATER)
+        self.assertEqual(self.snapshot(), before)
+        stats = self.run_build(now=LATER, accept_drop=("GU",))
+        self.assertFalse(stats["unchanged"])
+        self.assertEqual(stats["removedStates"], ["GU"])
+        self.assertNotIn("GU", [e["state"] for e in self.index()["states"]])
+        self.assertEqual(
+            before.keys() - self.snapshot().keys(), {"docs/v1/states/GU.json"}
+        )
+        stats = self.run_build(now=LATER, accept_drop=("GU",))
+        self.assertTrue(stats["unchanged"])
+        self.assertEqual(stats["removedStates"], [])
+
+    def test_state_file_is_removed_only_after_the_index(self) -> None:
+        self.run_build(with_guam())
+        before = self.snapshot()
+        with mock.patch.object(build.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.run_build(now=LATER, accept_drop=("GU",))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_accepted_drop_keeps_a_state_that_still_has_authorities(self) -> None:
+        rows = with_guam()
+        rows["pha"].append(
+            {**rows["pha"][0], "PARTICIPANT_CODE": "GQ901", "STD_ST": "GU"}
+        )
+        self.run_build(rows)
+        stats = self.run_build(
+            {**rows, "lihtc": layer_rows()["lihtc"]}, now=LATER, accept_drop=("GU",)
+        )
+        self.assertEqual(stats["removedStates"], [])
+        entry = next(e for e in self.index()["states"] if e["state"] == "GU")
+        self.assertEqual((entry["count"], entry["counts"]["phas"]), (0, 1))
+
+    def test_accepted_drop_covers_only_that_state(self) -> None:
+        self.run_build(with_guam())
+        before = self.snapshot()
+        with self.assertRaisesRegex(GuardError, "NJ"):
+            self.run_build(rows_without("NJ"), now=LATER, accept_drop=("GU",))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_accepted_drop_does_not_skip_national_guards(self) -> None:
+        rows = layer_rows()
+        rows["lihtc"] += [
+            {**rows["lihtc"][0], "HUD_ID": f"G{n}", "PROJ_ST": "GU"} for n in range(50)
+        ]
+        self.run_build(rows)
+        with self.assertRaisesRegex(GuardError, "national lihtc"):
+            self.run_build(now=LATER, accept_drop=("GU",))
+
+    def test_accepted_drop_of_an_unknown_state_is_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "XX"):
+            self.run_build(accept_drop=("XX",))
+
+    def test_shrunken_zip_table_fails(self) -> None:
+        self.run_build()
+        before = self.snapshot()
+        lines = GAZETTEER.read_text().splitlines(keepends=True)
+        with tempfile.TemporaryDirectory() as folder:
+            short = Path(folder) / "gaz.txt"
+            short.write_text("".join(lines[:31]))
+            with self.assertRaisesRegex(GuardError, "zips.csv: 30 records"):
+                self.run_build(now=LATER, gazetteer=short)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_empty_previous_zip_table_is_replaced(self) -> None:
+        self.run_build()
+        (self.v1 / "zips.csv").write_text("")
+        self.assertFalse(self.run_build(now=LATER)["unchanged"])
+
+    def test_missing_index_with_state_files_fails(self) -> None:
+        self.run_build()
+        (self.v1 / "index.json").unlink()
+        self.assert_guard_keeps_files(layer_rows(), "index")
 
     def test_national_drop_of_one_kind_fails(self) -> None:
         # The other layers hide the loss: every state total stays above 70%.
@@ -265,7 +380,7 @@ class RunTest(unittest.TestCase):
 
     def test_unreadable_previous_index_fails(self) -> None:
         self.run_build()
-        for text in ("{", "[]", '{"states":[{"state":"CA"}]}'):
+        for text in ("{", "[]", '{"states":[]}', '{"states":[{"state":"CA"}]}'):
             with self.subTest(text=text):
                 (self.v1 / "index.json").write_text(text)
                 self.assert_guard_keeps_files(layer_rows(), "previous index")
@@ -322,6 +437,14 @@ class RunTest(unittest.TestCase):
         code, line = call()
         self.assertEqual(code, 0)
         self.assertRegex(line, r"^unchanged stats=\{.*\}$")
+        by_name["LIHTC"] = with_guam()["lihtc"]
+        self.assertEqual(call()[0], 0)
+        by_name["LIHTC"] = layer_rows()["lihtc"]
+        self.assertEqual(call()[0], 1)
+        argv += ["--accept-drop", "GU", "--accept-drop", "AS"]
+        code, line = call()
+        self.assertEqual(code, 0)
+        self.assertIn('"removedStates":["GU"]', line)
         by_name["LIHTC"] = []
         code, line = call()
         self.assertEqual(code, 1)
