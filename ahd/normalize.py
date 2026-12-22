@@ -22,14 +22,17 @@ def normalize_phone(raw: str | None) -> str | None:
     """Return the ten digits of a US phone number, without any extension.
 
     A leading country code ``1`` is removed. Anything that does not leave
-    exactly ten digits gives ``None``.
+    exactly ten digits gives ``None``, as does an area or exchange code that
+    starts with 0 or 1 (not assignable, typically a placeholder).
     """
     if raw is None:
         return None
     digits = re.sub(r"\D", "", _EXTENSION.sub("", raw))
     if len(digits) == 11 and digits.startswith("1"):
         digits = digits[1:]
-    return digits if len(digits) == 10 else None
+    if len(digits) != 10 or digits[0] in "01" or digits[3] in "01":
+        return None
+    return digits
 
 
 def client_group(raw: str | None) -> str | None:

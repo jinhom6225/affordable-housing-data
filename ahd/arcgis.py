@@ -15,6 +15,8 @@ BASE_URL: Final = "https://services.arcgis.com/VTyQ9soqVukalItT/arcgis/rest/serv
 TIMEOUT_SECONDS: Final = 60
 ATTEMPTS: Final = 3
 PAGE_PAUSE_SECONDS: Final = 1
+# The largest layer needs about 26 pages; more means the server is not paging.
+MAX_PAGES: Final = 100
 
 # Personal names and e-mail columns are never requested: every list below is an
 # explicit allow-list.
@@ -104,7 +106,7 @@ LAYERS: Final[dict[str, LayerSpec]] = {
 
 
 class ArcgisError(Exception):
-    """Raised when a layer page cannot be downloaded after every attempt."""
+    """Raised when a layer cannot be downloaded completely."""
 
 
 def fetch_layer(
@@ -125,15 +127,17 @@ def fetch_layer(
         sleep: Called with the number of seconds to wait.
 
     Raises:
-        ArcgisError: A page still failed on the third attempt.
+        ArcgisError: A page still failed on the third attempt, or the server
+            still reported more rows after ``MAX_PAGES`` pages.
     """
     rows: list[dict[str, Any]] = []
-    while True:
+    for _ in range(MAX_PAGES):
         page, has_more = _fetch_page(spec, where, len(rows), opener, sleep)
         rows.extend(page)
         if not has_more:
             return rows
         sleep(PAGE_PAUSE_SECONDS)
+    raise ArcgisError(f"{spec.name} still has more rows after {MAX_PAGES} pages")
 
 
 def _fetch_page(

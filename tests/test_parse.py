@@ -68,6 +68,16 @@ class ParseMultifamilyTest(unittest.TestCase):
                 self.assertEqual(place["phone"], "6144512151")
                 self.assertEqual(place["phoneSource"], "mgmt")
 
+    def test_placeholder_site_phone_falls_back_to_mgmt(self) -> None:
+        place = parse_multifamily(
+            multifamily_row(
+                PROPERTY_ON_SITE_PHONE_NUMBER="000-000-0000",
+                MGMT_CONTACT_MAIN_PHN_NBR="614-451-2151",
+            )
+        )
+        self.assertEqual(place["phone"], "6144512151")
+        self.assertEqual(place["phoneSource"], "mgmt")
+
     def test_no_phone_at_all(self) -> None:
         place = parse_multifamily(
             multifamily_row(
@@ -103,6 +113,13 @@ class ParseLihtcTest(unittest.TestCase):
 
     def test_year_placed_in_service(self) -> None:
         cases = {"1998": 1998, "8888": None, "9999": None, "": None, None: None}
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                place = parse_lihtc(lihtc_row(YR_PIS=raw))
+                self.assertEqual(place["yearPlacedInService"], expected)
+
+    def test_year_out_of_range(self) -> None:
+        cases = {"0000": None, "1899": None, "1900": 1900, "2100": 2100, "2101": None}
         for raw, expected in cases.items():
             with self.subTest(raw=raw):
                 place = parse_lihtc(lihtc_row(YR_PIS=raw))

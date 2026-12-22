@@ -35,6 +35,17 @@ class NormalizePhoneTest(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertIsNone(normalize_phone(raw))
 
+    def test_non_nanp_placeholders(self) -> None:
+        for raw in (
+            "000-000-0000",
+            "1111111111",
+            "123-555-1234",
+            "213-055-1234",
+            "213-155-1234",
+        ):
+            with self.subTest(raw=raw):
+                self.assertIsNone(normalize_phone(raw))
+
 
 class ClientGroupTest(unittest.TestCase):
     def test_client_group(self) -> None:

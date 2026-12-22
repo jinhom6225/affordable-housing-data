@@ -11,7 +11,8 @@ from typing import Any, Final, TypedDict
 from ahd.normalize import client_group, normalize_phone
 
 _COORDINATE_DECIMALS: Final = 5
-_UNKNOWN_YEARS: Final = frozenset({8888, 9999})
+# Excludes the placeholders 0000, 8888 and 9999.
+_VALID_YEARS: Final = range(1900, 2101)
 
 
 class _Location(TypedDict):
@@ -198,9 +199,9 @@ def _count(value: int | None) -> int | None:
 
 
 def _year(value: str | None) -> int | None:
-    """Return a four digit year; blanks and ``8888``/``9999`` become ``None``."""
+    """Return a year from 1900 to 2100; anything else becomes ``None``."""
     text = (value or "").strip()
     if len(text) != 4 or not text.isdecimal():
         return None
     year = int(text)
-    return None if year in _UNKNOWN_YEARS else year
+    return year if year in _VALID_YEARS else None

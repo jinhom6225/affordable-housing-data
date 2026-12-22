@@ -9,7 +9,7 @@ import urllib.error
 
 from support import FakeOpener, fixture_bytes
 
-from ahd.arcgis import LAYERS, ArcgisError, fetch_layer
+from ahd.arcgis import LAYERS, MAX_PAGES, ArcgisError, fetch_layer
 
 SPEC = LAYERS["multifamily"]
 
@@ -128,6 +128,13 @@ class FetchLayerTest(unittest.TestCase):
         stuck = b'{"features": [], "exceededTransferLimit": true}'
         with self.assertRaises(ArcgisError):
             self.fetch(FakeOpener(stuck, stuck, stuck))
+
+    def test_endless_paging_stops_at_page_ceiling(self) -> None:
+        page = fixture_bytes("multifamily_page.json")
+        opener = FakeOpener(*[page] * (MAX_PAGES + 1))
+        with self.assertRaisesRegex(ArcgisError, SPEC.name):
+            self.fetch(opener)
+        self.assertEqual(len(opener.urls), MAX_PAGES)
 
 
 if __name__ == "__main__":
