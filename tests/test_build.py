@@ -1,0 +1,332 @@
+"""Tests for the guards and for writing the published files."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+import runpy
+import tempfile
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+from support import FIXTURE_DIR, ROOT, fixture_rows, make_place
+
+from ahd import build
+from ahd.arcgis import LAYERS, ArcgisError, LayerSpec
+from ahd.build import GuardError, bbox, guard
+
+GAZETTEER = FIXTURE_DIR / "gazetteer_sample.txt"
+FIRST = datetime(2026, 12, 22, 1, 2, 3, tzinfo=UTC)
+LATER = datetime(2027, 1, 22, tzinfo=UTC)
+PRIVATE = {
+    "MGMT_CONTACT_FULL_NAME": "Jane Privateperson",
+    "MGMT_CONTACT_EMAIL_TEXT": "jane@example.org",
+    "EXEC_DIR_EMAIL": "director@example.org",
+    "PROJECT_MANAGER_NAME_TEXT": "Paul Projectmanager",
+    "HA_EMAIL_ADDR_TEXT": "agency@example.org",
+}
+
+Rows = dict[str, list[dict[str, Any]]]
+
+
+def layer_rows() -> Rows:
+    """Return the fixture rows by layer key."""
+    return {key: fixture_rows(f"{key}_page.json") for key in LAYERS}
+
+
+class GuardTest(unittest.TestCase):
+    def test_guard(self) -> None:
+        with self.assertRaises(GuardError):
+            guard("CA", 0, 6000)
+        with self.assertRaises(GuardError):
+            guard("CA", 4000, 6000)
+        guard("CA", 4300, 6000)
+        guard("WY", 12, None)
+
+    def test_limits(self) -> None:
+        guard("CA", 70, 100)
+        with self.assertRaises(GuardError):
+            guard("CA", 69, 100)
+        with self.assertRaises(GuardError):
+            guard("CA", 0, None)
+
+
+class BboxTest(unittest.TestCase):
+    def test_bbox(self) -> None:
+        places = [
+            make_place(lat=34.0, lon=-118.0),
+            make_place(lat=33.0, lon=-117.0),
+            make_place(lat=35.5, lon=-120.25),
+        ]
+        self.assertEqual(bbox(places), [33.0, -120.25, 35.5, -117.0])
+
+
+class RunTest(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.docs = self.root / "docs"
+        self.v1 = self.docs / "v1"
+
+    def run_build(
+        self, rows: Rows | None = None, now: datetime = FIRST, fail: str = ""
+    ) -> dict[str, Any]:
+        by_name = {LAYERS[key].name: r for key, r in (rows or layer_rows()).items()}
+
+        def fetch(spec: LayerSpec, where: str) -> list[dict[str, Any]]:
+            self.assertEqual(where, "1=1")
+            if spec.name == fail:
+                raise ArcgisError(f"{spec.name} is down")
+            return by_name[spec.name]
+
+        return build.run(
+            build.Paths(self.docs), fetch=fetch, gazetteer_path=GAZETTEER, now=now
+        )
+
+    def snapshot(self) -> dict[str, tuple[bytes, int]]:
+        """Return bytes and mtime of every file, including staging leftovers."""
+        return {
+            str(path.relative_to(self.root)): (
+                path.read_bytes(),
+                path.stat().st_mtime_ns,
+            )
+            for path in self.root.rglob("*")
+            if path.is_file()
+        }
+
+    def index(self) -> dict[str, Any]:
+        return json.loads((self.v1 / "index.json").read_bytes())
+
+    def assert_guard_keeps_files(self, rows: Rows, message: str) -> None:
+        before = self.snapshot()
+        with self.assertRaisesRegex(GuardError, message):
+            self.run_build(rows, now=LATER)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_files_match_schema(self) -> None:
+        stats = self.run_build()
+        self.assertFalse(stats["unchanged"])
+        self.assertEqual([p.name for p in self.root.iterdir()], ["docs"])
+        self.assertEqual((self.docs / ".nojekyll").read_bytes(), b"")
+        self.assertEqual((self.docs / "index.html").read_text().count("\n"), 1)
+        index = self.index()
+        self.assertEqual(
+            (index["schemaVersion"], index["generatedAt"]), (1, "2026-12-22T01:02:03Z")
+        )
+        self.assertEqual([e["state"] for e in index["states"]], ["CA", "NJ", "NY"])
+        for entry in index["states"]:
+            raw = (self.v1 / entry["file"]).read_bytes()
+            data = json.loads(raw)
+            self.assertEqual(
+                list(data), ["schemaVersion", "generatedAt", "state", "places", "phas"]
+            )
+            self.assertEqual(data["schemaVersion"], 1)
+            self.assertEqual(data["generatedAt"], index["generatedAt"])
+            self.assertEqual(data["state"], entry["state"])
+            self.assertEqual(entry["file"], f"states/{entry['state']}.json")
+            self.assertEqual(entry["bytes"], len(raw))
+            self.assertEqual(entry["sha256"], hashlib.sha256(raw).hexdigest())
+            self.assertEqual(entry["count"], len(data["places"]))
+            self.assertEqual(entry["bbox"], bbox(data["places"]))
+            self.assertEqual(entry["counts"]["phas"], len(data["phas"]))
+            kinds = [p["kind"] for p in data["places"]]
+            for kind in ("subsidized", "publicHousing", "lihtc"):
+                self.assertEqual(entry["counts"][kind], kinds.count(kind))
+            for records, key in ((data["places"], "id"), (data["phas"], "code")):
+                ids = [r[key] for r in records]
+                self.assertEqual(ids, sorted(set(ids)))
+                self.assertEqual({r["state"] for r in records}, {entry["state"]})
+
+    def test_zip_table_file(self) -> None:
+        self.run_build()
+        lines = (self.v1 / "zips.csv").read_text().splitlines()
+        self.assertEqual(len(lines), 49)
+        self.assertIn("07302,40.7188,-74.0446,NJ", lines)
+        states = {line.split(",")[0]: line.split(",")[3] for line in lines}
+        self.assertEqual((states["10001"], states["90012"]), ("NY", "CA"))
+
+    def test_json_is_compact_utf8(self) -> None:
+        rows = layer_rows()
+        rows["pha"][0]["FORMAL_PARTICIPANT_NAME"] = "Mayagüez"
+        self.run_build(rows)
+        raw = (self.v1 / "states" / "NJ.json").read_text(encoding="utf-8")
+        self.assertIn('"name":"Mayagüez"', raw)
+        self.assertNotIn('": ', raw)
+
+    def test_layer_failure_keeps_previous_files(self) -> None:
+        self.run_build()
+        before = self.snapshot()
+        with self.assertRaises(ArcgisError):
+            self.run_build(now=LATER, fail="LIHTC")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_layer_failure_on_first_run_writes_nothing(self) -> None:
+        with self.assertRaises(ArcgisError):
+            self.run_build(fail="LIHTC")
+        self.assertEqual(self.snapshot(), {})
+
+    def test_output_has_no_private_fields(self) -> None:
+        rows = {
+            key: [{**row, **PRIVATE} for row in layer]
+            for key, layer in layer_rows().items()
+        }
+        self.run_build(rows)
+        text = b"".join(raw for raw, _ in self.snapshot().values()).decode()
+        for needle in (*PRIVATE, *PRIVATE.values(), "EXEC_DIR"):
+            self.assertNotIn(needle, text)
+
+    def test_email_in_an_allowed_column_fails(self) -> None:
+        self.run_build()
+        rows = layer_rows()
+        rows["multifamily"][0]["MGMT_AGENT_ORG_NAME"] = "jane.doe@example.org"
+        self.assert_guard_keeps_files(rows, "e-mail")
+
+    def test_unchanged_states_not_rewritten(self) -> None:
+        self.run_build()
+        before = self.snapshot()
+        stats = self.run_build(now=LATER)
+        self.assertTrue(stats["unchanged"])
+        self.assertEqual(stats["filesWritten"], 0)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_only_changed_state_and_index_are_rewritten(self) -> None:
+        self.run_build()
+        before = self.snapshot()
+        rows = layer_rows()
+        rows["pha"][0]["FORMAL_PARTICIPANT_NAME"] = "New Name"  # an NJ authority
+        stats = self.run_build(rows, now=LATER)
+        after = self.snapshot()
+        self.assertFalse(stats["unchanged"])
+        self.assertEqual(
+            {name for name in after if after[name] != before[name]},
+            {"docs/v1/states/NJ.json", "docs/v1/index.json"},
+        )
+        self.assertEqual(self.index()["generatedAt"], "2027-01-22T00:00:00Z")
+
+    def test_changed_zip_table_rewrites_index(self) -> None:
+        self.run_build()
+        (self.v1 / "zips.csv").write_text("07302,1.0000,1.0000,NJ\n")
+        self.run_build(now=LATER)
+        self.assertEqual(self.index()["generatedAt"], "2027-01-22T00:00:00Z")
+        self.assertEqual(len((self.v1 / "zips.csv").read_text().splitlines()), 49)
+
+    def test_interrupted_replace_is_repaired_by_next_run(self) -> None:
+        self.run_build()
+        rows = layer_rows()
+        rows["pha"][0]["FORMAL_PARTICIPANT_NAME"] = "New Name"
+        real_replace = build.os.replace
+
+        def replace(source: Path, target: Path) -> None:
+            if Path(target).name == "index.json":
+                raise OSError("disk full")
+            real_replace(source, target)
+
+        with mock.patch.object(build.os, "replace", replace):
+            with self.assertRaises(OSError):
+                self.run_build(rows, now=LATER)
+        self.assertEqual([p.name for p in self.root.iterdir()], ["docs"])
+        self.run_build(rows, now=LATER)
+        for entry in self.index()["states"]:
+            raw = (self.v1 / entry["file"]).read_bytes()
+            self.assertEqual(entry["sha256"], hashlib.sha256(raw).hexdigest())
+
+    def test_empty_layer_fails(self) -> None:
+        self.run_build()
+        for key in LAYERS:
+            with self.subTest(layer=key):
+                self.assert_guard_keeps_files({**layer_rows(), key: []}, key)
+
+    def test_state_missing_from_new_result_fails(self) -> None:
+        self.run_build()
+        rows = {
+            key: [r for r in layer if r.get("STD_ST", r.get("PROJ_ST")) != "NJ"]
+            for key, layer in layer_rows().items()
+        }
+        self.assert_guard_keeps_files(rows, "NJ")
+
+    def test_national_drop_of_one_kind_fails(self) -> None:
+        # The other layers hide the loss: every state total stays above 70%.
+        rows = layer_rows()
+        rows["multifamily"] = [
+            {**row, "PROPERTY_ID": f"{row['PROPERTY_ID']}{copy}"}
+            for row in rows["multifamily"]
+            for copy in range(10)
+        ]
+        self.run_build(rows)
+        for key, kind in (("public_housing", "publicHousing"), ("pha", "phas")):
+            with self.subTest(layer=key):
+                self.assert_guard_keeps_files({**rows, key: rows[key][:5]}, kind)
+
+    def test_unreadable_previous_index_fails(self) -> None:
+        self.run_build()
+        for text in ("{", "[]", '{"states":[{"state":"CA"}]}'):
+            with self.subTest(text=text):
+                (self.v1 / "index.json").write_text(text)
+                self.assert_guard_keeps_files(layer_rows(), "previous index")
+
+    def test_state_with_only_authorities_is_published_not_guarded(self) -> None:
+        rows = layer_rows()
+        rows["pha"].append(
+            {**rows["pha"][0], "PARTICIPANT_CODE": "GQ901", "STD_ST": "GU",
+             "LAT": 13.45, "LON": 144.78}
+        )  # fmt: skip
+        for now in (FIRST, LATER):
+            stats = self.run_build(rows, now=now)
+            self.assertEqual(stats["phaOnlyStates"], ["GU"])
+        entry = next(e for e in self.index()["states"] if e["state"] == "GU")
+        self.assertEqual((entry["count"], entry["counts"]["phas"]), (0, 1))
+        self.assertEqual(entry["bbox"], [13.45, 144.78, 13.45, 144.78])
+
+    def test_other_states_duplicates_and_skipped_rows_are_reported(self) -> None:
+        rows = layer_rows()
+        first = rows["lihtc"][0]
+        rows["lihtc"] += [
+            {**first, "PROJECT": "SECOND COPY"},
+            {**first, "HUD_ID": "X1", "PROJ_ST": "FM"},
+            {**first, "HUD_ID": "X2", "LAT": None},
+        ]
+        layer = self.run_build(rows)["layers"]["lihtc"]
+        self.assertEqual(layer["fetched"], len(rows["lihtc"]))
+        self.assertEqual(layer["kept"], len(rows["lihtc"]) - 3)
+        self.assertEqual((layer["skipped"], layer["duplicates"]), (1, 1))
+        self.assertEqual(layer["otherStates"], {"FM": 1})
+        text = (self.v1 / "states" / "CA.json").read_text()
+        self.assertNotIn("SECOND COPY", text)
+
+    def test_script_output_and_exit_code(self) -> None:
+        by_name = {LAYERS[key].name: rows for key, rows in layer_rows().items()}
+        script = str(ROOT / "scripts" / "build_states.py")
+        argv = [script, "--gazetteer", str(GAZETTEER), "--docs", str(self.docs)]
+
+        def call() -> tuple[object, str]:
+            out = io.StringIO()
+            with (
+                mock.patch("sys.argv", argv),
+                mock.patch("ahd.arcgis.fetch_layer", lambda s, w: by_name[s.name]),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(out),
+                self.assertRaises(SystemExit) as stop,
+            ):
+                runpy.run_path(script, run_name="__main__")
+            return stop.exception.code, out.getvalue().splitlines()[-1]
+
+        code, line = call()
+        self.assertEqual(code, 0)
+        self.assertRegex(line, r"^wrote states=3 places=\d+ stats=\{.*\}$")
+        code, line = call()
+        self.assertEqual(code, 0)
+        self.assertRegex(line, r"^unchanged stats=\{.*\}$")
+        by_name["LIHTC"] = []
+        code, line = call()
+        self.assertEqual(code, 1)
+        self.assertIn("lihtc", line)
+
+
+if __name__ == "__main__":
+    unittest.main()

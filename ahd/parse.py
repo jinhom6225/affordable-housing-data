@@ -182,7 +182,7 @@ def _location(a: dict[str, Any], name_field: str, state_field: str) -> _Location
         address=_text(a.get("STD_ADDR")) or "",
         city=_text(a.get("STD_CITY")) or "",
         state=state,
-        zip=_text(a.get("STD_ZIP5")) or "",
+        zip=_zip(a.get("STD_ZIP5")),
         lat=round(float(lat), _COORDINATE_DECIMALS),
         lon=round(float(lon), _COORDINATE_DECIMALS),
     )
@@ -191,6 +191,12 @@ def _location(a: dict[str, Any], name_field: str, state_field: str) -> _Location
 def _text(value: str | None) -> str | None:
     """Strip a text column; blank becomes ``None``."""
     return (value or "").strip() or None
+
+
+def _zip(value: str | None) -> str:
+    """Return a ZIP code; the LIHTC layer drops leading zeros, as in ``6120``."""
+    text = _text(value) or ""
+    return text.zfill(5) if text.isdecimal() else text
 
 
 def _count(value: int | None) -> int | None:

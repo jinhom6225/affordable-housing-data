@@ -125,6 +125,12 @@ class ParseLihtcTest(unittest.TestCase):
                 place = parse_lihtc(lihtc_row(YR_PIS=raw))
                 self.assertEqual(place["yearPlacedInService"], expected)
 
+    def test_zip_gets_its_leading_zeros_back(self) -> None:
+        cases = {"6120": "06120", "802": "00802", "90012": "90012", "": "", "7A": "7A"}
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(parse_lihtc(lihtc_row(STD_ZIP5=raw))["zip"], expected)
+
     def test_null_numbers_and_address(self) -> None:
         place = parse_lihtc(lihtc_row(N_UNITS=None, LI_UNITS=None, STD_ADDR=None))
         self.assertIsNone(place["units"])

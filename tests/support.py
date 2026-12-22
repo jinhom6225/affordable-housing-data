@@ -49,3 +49,29 @@ class FakeOpener:
         """Return the query parameters of one recorded call."""
         query = urllib.parse.urlsplit(self.urls[call]).query
         return dict(urllib.parse.parse_qsl(query))
+
+
+def make_place(**overrides: Any) -> dict[str, Any]:
+    """Return a complete subsidized place in Los Angeles with some values changed."""
+    return {
+        "id": "mf:1",
+        "kind": "subsidized",
+        "name": "Auburn Villa Apts",
+        "address": "1 Main St",
+        "city": "Los Angeles",
+        "state": "CA",
+        "zip": "90012",
+        "lat": 34.0,
+        "lon": -118.0,
+        "group": None,
+        "units": None,
+        "assistedUnits": None,
+        "lowIncomeUnits": None,
+        "yearPlacedInService": None,
+        "phone": None,
+        "phoneSource": None,
+        "mgmtName": None,
+        "alsoLihtc": False,
+        "phaCode": None,
+        **overrides,
+    }
