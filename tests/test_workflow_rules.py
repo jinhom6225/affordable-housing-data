@@ -101,6 +101,7 @@ class WorkflowRulesTest(unittest.TestCase):
             list(steps(BUILD)),
             [
                 "Forced failure",
+                "Check branch",
                 "Check out",
                 "Set up Python",
                 "Unit tests",
@@ -213,6 +214,39 @@ class ShellStepTest(unittest.TestCase):
                 self.assertNotEqual(self.build_step(accept_drop=value).returncode, 0)
                 self.assertEqual(self.logged("python"), [])
 
+    def test_only_the_main_branch_may_run(self) -> None:
+        self.assertIn("REF: ${{ github.ref }}\n", steps(BUILD)["Check branch"])
+        for ref, allowed in (
+            ("refs/heads/main", True),
+            ("refs/heads/feature", False),
+            ("refs/heads/main2", False),
+            ("refs/tags/main", False),
+            ("", False),
+        ):
+            with self.subTest(ref=ref):
+                result = self.run_step("Check branch", REF=ref)
+                self.assertEqual(result.returncode == 0, allowed, result.stdout)
+
+    def test_bad_gazetteer_checksum_stops_before_unzip(self) -> None:
+        self.stub("curl", "")
+        self.stub("unzip", "")
+        for code, unzipped in ((1, False), (0, True)):
+            with self.subTest(checksum_exit=code):
+                # cat records the checksum line that the step pipes in.
+                self.stub("sha256sum", f'cat > "{self.temp}/checked"\nexit {code}')
+                result = self.run_step(
+                    "Download Gazetteer",
+                    GAZETTEER_URL="https://example.org/g.zip",
+                    GAZETTEER_SHA256="abc123",
+                )
+                self.assertEqual(result.returncode == 0, unzipped, result.stderr)
+                self.assertEqual(bool(self.logged("unzip")), unzipped)
+                self.assertEqual(
+                    (self.temp / "checked").read_text(),
+                    f"abc123  {self.temp}/gazetteer.zip\n",
+                )
+        self.assertIn("https://example.org/g.zip", self.logged("curl"))
+
     def git(self, *arguments: str) -> str:
         identity = ("-c", "user.name=t", "-c", "user.email=t@example.org")
         return subprocess.run(
@@ -223,17 +257,21 @@ class ShellStepTest(unittest.TestCase):
             check=True,
         ).stdout
 
-    def commit_step(self) -> None:
+    def commit_step(self, failing: str = "none") -> int:
         # Only local git commands are real: nothing is pulled or pushed.
-        self.stub("git", f'case "$1" in pull|push) ;; *) exec "{GIT}" "$@" ;; esac')
-        result = self.run_step(
+        self.stub(
+            "git",
+            f'case "$1" in {failing}) exit 1 ;; pull|push) ;; '
+            f'*) exec "{GIT}" "$@" ;; esac',
+        )
+        return self.run_step(
             "Commit data if changed",
             GITHUB_TOKEN="test-token",
             GITHUB_REPOSITORY="owner/repo",
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        ).returncode
 
-    def test_commit_includes_removed_files_and_only_docs(self) -> None:
+    def make_repository(self) -> Path:
+        """Create a repository with two published files; return its docs folder."""
         docs = self.work / "docs"
         docs.mkdir()
         for name in ("AS", "CA"):
@@ -241,7 +279,25 @@ class ShellStepTest(unittest.TestCase):
         self.git("init", "--quiet")
         self.git("add", "docs")
         self.git("commit", "--quiet", "-m", "first")
-        self.commit_step()
+        return docs
+
+    def test_failed_pull_or_push_fails_the_step(self) -> None:
+        docs = self.make_repository()
+        for command in ("pull", "push"):
+            with self.subTest(command=command):
+                (docs / "CA.json").write_text(f"before failed {command}")
+                self.assertNotEqual(self.commit_step(failing=command), 0)
+                self.assertIn(command, self.logged("git"))
+                self.assertNotIn("changed", self.outputs())
+        # Nothing may be pushed after a failed pull.
+        (self.temp / "git.log").unlink()
+        (docs / "CA.json").write_text("again")
+        self.commit_step(failing="pull")
+        self.assertNotIn("push", self.logged("git"))
+
+    def test_commit_includes_removed_files_and_only_docs(self) -> None:
+        docs = self.make_repository()
+        self.assertEqual(self.commit_step(), 0)
         self.assertEqual(self.outputs(), {"changed": "false"})
         self.assertNotIn("push", self.logged("git"))
 
@@ -249,7 +305,7 @@ class ShellStepTest(unittest.TestCase):
         (docs / "CA.json").write_text("new")
         (docs / "TX.json").write_text("added")
         (self.work / "stray.txt").write_text("not data")
-        self.commit_step()
+        self.assertEqual(self.commit_step(), 0)
         self.assertEqual(self.outputs()["changed"], "true")
         changes = self.git("show", "--name-status", "--format=", "HEAD").split()
         self.assertEqual(

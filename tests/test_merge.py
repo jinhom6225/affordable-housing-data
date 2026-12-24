@@ -78,6 +78,14 @@ class DedupeLihtcTest(unittest.TestCase):
     def test_near_ignores_words_that_are_not_distinctive(self) -> None:
         cases = {
             "generic word": ("Paloma Terrace", "Broadwood Terrace"),
+            "complex": ("Streb Complex", "Lamplighter Complex"),
+            "building": ("Securities Building", "Farnam Building"),
+            "buildings": ("Oak Buildings", "Elm Buildings"),
+            "central": ("Central Parkway", "Central YMCA"),
+            "Spanish de": ("Egida de Florida", "Quintas de Barceloneta"),
+            "Spanish del": ("Lucero del Alba", "Vistas del Turabo"),
+            "Spanish articles": ("La Brisa las Rosas", "La Loma las Palmas"),
+            "Spanish los, el, y": ("Los Pinos y el Mar", "Los Robles y el Rio"),
             "plural": ("Olga Villages", "UCC Villages"),
             "roman numeral": ("Lumien II", "Cedar View II"),
             "long roman numeral": ("Samuel Phase XIII", "Malcolm Phase XIII"),

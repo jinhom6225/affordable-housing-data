@@ -25,7 +25,7 @@ JSON is compact UTF-8. `generatedAt` is when that file last changed, not when it
 | `bytes`, `sha256` | Size and checksum of the state file |
 | `count` | Number of places |
 | `counts` | `subsidized`, `publicHousing`, `lihtc` (places by kind) and `phas` |
-| `bbox` | `[minLat, minLon, maxLat, maxLon]` of the places |
+| `bbox` | `[minLat, minLon, maxLat, maxLon]` of the places, or of the housing authorities if the state has no places |
 
 ### `states/<ST>.json`
 
@@ -65,7 +65,7 @@ No header: `zip,lat,lon,state`, coordinates with 4 decimals. The state comes fro
 A run fails and leaves every published file as it was if:
 
 - a layer cannot be downloaded completely or is empty
-- a state has no places, or fewer than 70% of its previous number
+- a state has no places, or fewer than 70% of its previous number (a state that only has housing authorities passes if it had no places before)
 - a national total by kind, or the ZIP table, falls below 70% of its previous size
 - the published `index.json` is missing or unusable while state files exist
 - a record contains an e-mail address
@@ -74,7 +74,7 @@ If a drop in one state is real, accept it for one run with `--accept-drop ST` (r
 
 ## Automation
 
-- `build-states.yml` runs on the 3rd of each month at 03:37 KST (18:37 UTC on the 2nd) and on demand. It runs the tests, builds the files, commits `docs/` if something changed and sends a Telegram notice for every run.
+- `build-states.yml` runs only from the `main` branch, on the 3rd of each month at 03:37 KST (18:37 UTC on the 2nd) and on demand. It runs the tests, builds the files, commits `docs/` if something changed and sends a Telegram notice for every run.
 - `keepalive.yml` re-enables both workflows weekly, because GitHub pauses schedules after 60 days without activity.
 
 Repository secrets, added by the owner under Settings > Secrets and variables > Actions: `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. Without them a run only logs a warning. No API key is needed.
