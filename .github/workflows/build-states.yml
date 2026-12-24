@@ -1,0 +1,139 @@
+name: Build housing data
+
+# Rebuilds docs/v1 from the HUD Open Data layers once a month and sends a
+# Telegram notice for every run (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID; only a
+# warning if unset). No API key is needed. The weekly keepalive.yml re-enables
+# this workflow so GitHub's 60-day inactivity pause never applies.
+# Never turn on shell tracing here.
+
+on:
+  schedule:
+    - cron: "37 18 2 * *"  # the 3rd of the month, 03:37 KST
+  workflow_dispatch:
+    inputs:
+      force_fail:
+        description: "Fail before building (checks the failure notice)"
+        type: boolean
+        default: false
+      accept_drop:
+        description: "State codes whose record count may drop, separated by spaces (e.g. AS MP)"
+        type: string
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: build-states
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Forced failure
+        if: inputs.force_fail
+        run: |
+          echo "force_fail=true: failing on purpose to check the Telegram failure notice"
+          exit 1
+
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Unit tests
+        run: python -I -m unittest discover -s tests -v
+
+      # A new Gazetteer year needs a new URL, file name and checksum.
+      - name: Download Gazetteer
+        env:
+          GAZETTEER_URL: https://www2.census.gov/geo/docs/maps-data/data/gazetteer/2024_Gazetteer/2024_Gaz_zcta_national.zip
+          GAZETTEER_SHA256: 7b85c04a131672f58b38a950eb82855d5fd4054f0bd9bc3f69aa28897a714e3d
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/gazetteer.zip"
+          curl --fail --silent --show-error --retry 3 --retry-delay 5 --max-time 120 \
+            --output "${archive}" "${GAZETTEER_URL}"
+          echo "${GAZETTEER_SHA256}  ${archive}" | sha256sum --check
+          mkdir "${RUNNER_TEMP}/gazetteer"
+          unzip -q "${archive}" 2024_Gaz_zcta_national.txt -d "${RUNNER_TEMP}/gazetteer"
+
+      # Only the state and place totals of the final "... stats={...}" line go
+      # into the Telegram notice.
+      - name: Build states
+        id: build
+        env:
+          ACCEPT_DROP: ${{ inputs.accept_drop }}
+        run: |
+          set -euo pipefail
+          codes='^ *([A-Z]{2}( +[A-Z]{2})*)? *$'
+          if ! [[ "${ACCEPT_DROP}" =~ ${codes} ]]; then
+            echo "::error::accept_drop must be two-letter state codes separated by spaces"
+            exit 1
+          fi
+          arguments=(--gazetteer "${RUNNER_TEMP}/gazetteer/2024_Gaz_zcta_national.txt" --verbose)
+          for state in ${ACCEPT_DROP}; do
+            arguments+=(--accept-drop "${state}")
+          done
+          log="${RUNNER_TEMP}/build.log"
+          python -I scripts/build_states.py "${arguments[@]}" 2>&1 | tee "${log}"
+          summary="$(sed -nE 's/^(wrote|unchanged) .*stats=[{].*"states":([0-9]+),"places":([0-9]+),.*/states=\2 places=\3/p' "${log}" | tail -1)"
+          echo "summary=${summary}" >> "${GITHUB_OUTPUT}"
+
+      # Runs only if every step above succeeded.
+      - name: Commit data if changed
+        id: commit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "$(git status --porcelain -- docs)" ]; then
+            echo "Data unchanged."
+            echo "changed=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs
+          git commit --quiet -m "chore: update housing data $(TZ=Asia/Seoul date +%Y-%m-%dT%H:%M%z)"
+          remote="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git pull --rebase --quiet "${remote}" main
+          git push --quiet "${remote}" HEAD:main
+          echo "changed=true" >> "${GITHUB_OUTPUT}"
+
+      # Every run, because there is only one a month.
+      - name: Telegram notice
+        if: always()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          STATUS: ${{ job.status }}
+          SUMMARY: ${{ steps.build.outputs.summary }}
+          CHANGED: ${{ steps.commit.outputs.changed }}
+          TRIGGER: ${{ github.event_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "${STATUS}" = "success" ]; then
+            text="$(printf 'affordable-housing-data 데이터 생성 ✅\n%s\n데이터 변경: %s\n실행: %s' \
+              "${SUMMARY:-요약 없음}" "${CHANGED:-false}" "${TRIGGER}")"
+          else
+            text="$(printf 'affordable-housing-data 데이터 생성 실패 ❌ (%s, %s)\n%s' "${STATUS}" "${TRIGGER}" "${RUN_URL}")"
+          fi
+          echo "${text}"
+          if [ -z "${TELEGRAM_BOT_TOKEN}" ] || [ -z "${TELEGRAM_CHAT_ID}" ]; then
+            echo "::warning::TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is not set; Telegram notices are off"
+            exit 0
+          fi
+          curl --silent --show-error --fail --max-time 15 -o /dev/null \
+            -d "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=${text}" \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            || echo "::warning::Telegram send failed"

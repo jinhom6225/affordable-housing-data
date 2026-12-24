@@ -6,12 +6,15 @@ import this one before they import ``ahd``.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
+import runpy
 import sys
 import urllib.parse
 from pathlib import Path
 from typing import Any, Final
+from unittest import mock
 
 ROOT: Final = Path(__file__).resolve().parent.parent
 FIXTURE_DIR: Final = ROOT / "tests" / "fixtures"
@@ -49,6 +52,28 @@ class FakeOpener:
         """Return the query parameters of one recorded call."""
         query = urllib.parse.urlsplit(self.urls[call]).query
         return dict(urllib.parse.parse_qsl(query))
+
+
+def run_build_script(
+    docs: Path, rows_by_layer_name: dict[str, list[dict[str, Any]]], *options: str
+) -> tuple[object, str]:
+    """Run ``scripts/build_states.py`` on given rows; return exit code and output."""
+    script = str(ROOT / "scripts" / "build_states.py")
+    gazetteer = str(FIXTURE_DIR / "gazetteer_sample.txt")
+    argv = [script, "--gazetteer", gazetteer, "--docs", str(docs), *options]
+    out = io.StringIO()
+    code: object = None
+    with (
+        mock.patch("sys.argv", argv),
+        mock.patch("ahd.arcgis.fetch_layer", lambda s, w: rows_by_layer_name[s.name]),
+        contextlib.redirect_stdout(out),
+        contextlib.redirect_stderr(out),
+    ):
+        try:
+            runpy.run_path(script, run_name="__main__")
+        except SystemExit as stop:
+            code = stop.code
+    return code, out.getvalue()
 
 
 def make_place(**overrides: Any) -> dict[str, Any]:

@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
-import io
 import json
-import runpy
 import tempfile
 import unittest
 from datetime import UTC, datetime
@@ -14,7 +11,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from support import FIXTURE_DIR, ROOT, fixture_rows, make_place
+from support import FIXTURE_DIR, fixture_rows, make_place, run_build_script
 
 from ahd import build
 from ahd.arcgis import LAYERS, ArcgisError, LayerSpec
@@ -450,20 +447,11 @@ class RunTest(unittest.TestCase):
 
     def test_script_output_and_exit_code(self) -> None:
         by_name = {LAYERS[key].name: rows for key, rows in layer_rows().items()}
-        script = str(ROOT / "scripts" / "build_states.py")
-        argv = [script, "--gazetteer", str(GAZETTEER), "--docs", str(self.docs)]
+        options: list[str] = []
 
         def call() -> tuple[object, str]:
-            out = io.StringIO()
-            with (
-                mock.patch("sys.argv", argv),
-                mock.patch("ahd.arcgis.fetch_layer", lambda s, w: by_name[s.name]),
-                contextlib.redirect_stdout(out),
-                contextlib.redirect_stderr(out),
-                self.assertRaises(SystemExit) as stop,
-            ):
-                runpy.run_path(script, run_name="__main__")
-            return stop.exception.code, out.getvalue().splitlines()[-1]
+            code, output = run_build_script(self.docs, by_name, *options)
+            return code, output.splitlines()[-1]
 
         code, line = call()
         self.assertEqual(code, 0)
@@ -475,7 +463,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(call()[0], 0)
         by_name["LIHTC"] = layer_rows()["lihtc"]
         self.assertEqual(call()[0], 1)
-        argv += ["--accept-drop", "GU", "--accept-drop", "AS"]
+        options += ["--accept-drop", "GU", "--accept-drop", "AS"]
         code, line = call()
         self.assertEqual(code, 0)
         self.assertIn('"removedStates":["GU"]', line)
