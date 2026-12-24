@@ -167,6 +167,40 @@ class RunTest(unittest.TestCase):
                 self.assertEqual(ids, sorted(set(ids)))
                 self.assertEqual({r["state"] for r in records}, {entry["state"]})
 
+    def test_tax_credits_fold_into_public_housing_after_subsidized(self) -> None:
+        rows = layer_rows()
+        subsidized, housing = rows["multifamily"][0], rows["public_housing"][0]
+        spot = ("STD_ADDR", "STD_CITY", "STD_ZIP5", "LAT", "LON")
+        credit = rows["lihtc"][0]
+        rows["public_housing"] = [
+            *rows["public_housing"],
+            # The same building as the first subsidized place.
+            {**housing, "DEVELOPMENT_CODE": "NY1", "STD_ST": "NY"}
+            | {key: subsidized[key] for key in spot},
+        ]
+        before = self.run_build(rows)
+        rows["lihtc"] = [
+            *rows["lihtc"],
+            {**credit, "HUD_ID": "BOTH", "PROJ_ST": "NY"}
+            | {key: subsidized[key] for key in spot},
+            {**credit, "HUD_ID": "HOUSING"} | {key: housing[key] for key in spot},
+        ]
+        stats = self.run_build(rows, now=LATER)
+        for kind in ("subsidized", "publicHousing"):
+            self.assertEqual(
+                stats["mergedLihtc"][kind], before["mergedLihtc"][kind] + 1, kind
+            )
+        self.assertEqual(stats["counts"], before["counts"])
+        places = {
+            place["id"]: place
+            for path in (self.v1 / "states").iterdir()
+            for place in json.loads(path.read_bytes())["places"]
+        }
+        self.assertTrue(places[f"mf:{subsidized['PROPERTY_ID']}"]["alsoLihtc"])
+        self.assertTrue(places[f"ph:{housing['DEVELOPMENT_CODE']}"]["alsoLihtc"])
+        self.assertFalse(places["ph:NY1"]["alsoLihtc"])
+        self.assertFalse({"lihtc:BOTH", "lihtc:HOUSING"} & places.keys())
+
     def test_zip_table_file(self) -> None:
         self.run_build()
         lines = (self.v1 / "zips.csv").read_text().splitlines()

@@ -140,8 +140,10 @@ def run(
         layers[key], layer_stats[key] = _clean_layer(key, fetch(spec, "1=1"))
 
     subsidized = add_202(layers["multifamily"], layers["s202"])
-    merged, lihtc = dedupe_lihtc(subsidized, layers["lihtc"])
-    places = [*merged, *layers["public_housing"], *lihtc]
+    # Subsidized places go first, so they win when both kinds match.
+    subsidized, unmatched = dedupe_lihtc(subsidized, layers["lihtc"])
+    public_housing, lihtc = dedupe_lihtc(layers["public_housing"], unmatched)
+    places = [*subsidized, *public_housing, *lihtc]
     states = _by_state(places, layers["pha"])
     _guard_totals(states, previous, accept_drop)
     _reject_emails([*places, *layers["pha"]])
@@ -166,7 +168,10 @@ def run(
         "zips": len(zip_table),
         "counts": _national(state.counts() for state in states),
         "added202": len(subsidized) - len(layers["multifamily"]),
-        "mergedLihtc": len(layers["lihtc"]) - len(lihtc),
+        "mergedLihtc": {
+            "subsidized": len(layers["lihtc"]) - len(unmatched),
+            "publicHousing": len(unmatched) - len(lihtc),
+        },
         "removedStates": removed,
         "phaOnlyStates": [state.state for state in states if not state.places],
         "layers": layer_stats,

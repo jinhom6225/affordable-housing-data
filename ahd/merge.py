@@ -39,26 +39,26 @@ def add_202(mf: list[Record], s202: list[Record]) -> list[Record]:
 
 
 def dedupe_lihtc(
-    subsidized: list[Record], lihtc: list[Record]
+    places: list[Record], lihtc: list[Record]
 ) -> tuple[list[Record], list[Record]]:
-    """Fold tax credit places into the subsidized place at the same building.
+    """Fold tax credit places into another place at the same building.
 
     Returns:
-        The subsidized places, with ``alsoLihtc`` set on the matched ones, and
+        The other places, with ``alsoLihtc`` set on the matched ones, and
         the tax credit places that matched nothing.
     """
-    matches = find_lihtc_matches(subsidized, lihtc)
-    merged_ids = {subsidized_id for subsidized_id, _ in matches.values()}
+    matches = find_lihtc_matches(places, lihtc)
+    merged_ids = {place_id for place_id, _ in matches.values()}
     return (
-        [{**p, "alsoLihtc": True} if p["id"] in merged_ids else p for p in subsidized],
+        [{**p, "alsoLihtc": True} if p["id"] in merged_ids else p for p in places],
         [p for p in lihtc if p["id"] not in matches],
     )
 
 
 def find_lihtc_matches(
-    subsidized: list[Record], lihtc: list[Record]
+    places: list[Record], lihtc: list[Record]
 ) -> dict[str, tuple[str, str]]:
-    """Map tax credit ids to the subsidized id and the rule that matched.
+    """Map tax credit ids to the id of the matching place and the rule that matched.
 
     The rule is ``address`` (same address and ZIP code) or ``near`` (within
     50 m with matching names, see ``_names_match``). An address match
@@ -66,7 +66,7 @@ def find_lihtc_matches(
     """
     by_address: defaultdict[tuple[str, str], list[Record]] = defaultdict(list)
     by_cell: defaultdict[_Cell, list[Record]] = defaultdict(list)
-    for place in subsidized:
+    for place in places:
         key = _address_key(place)
         if key:
             by_address[key].append(place)
