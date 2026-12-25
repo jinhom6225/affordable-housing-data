@@ -130,6 +130,17 @@ class RunTest(unittest.TestCase):
             self.run_build(rows, now=LATER)
         self.assertEqual(self.snapshot(), before)
 
+    def test_misplaced_place_is_left_out(self) -> None:
+        rows = layer_rows()
+        source = next(r for r in rows["lihtc"] if r["PROJ_ST"] == "NJ")
+        far = {"HUD_ID": "NJA_FAR", "LAT": 34.05, "LON": -118.2}
+        rows["lihtc"].append({**source, **far})
+        stats = self.run_build(rows)
+        self.assertEqual(stats["misplaced"], ["lihtc:NJA_FAR"])
+        self.assertNotIn("NJA_FAR", (self.v1 / "states/NJ.json").read_text())
+        entry = next(e for e in self.index()["states"] if e["state"] == "NJ")
+        self.assertGreater(entry["bbox"][1], -76)
+
     def test_files_match_schema(self) -> None:
         stats = self.run_build()
         self.assertFalse(stats["unchanged"])

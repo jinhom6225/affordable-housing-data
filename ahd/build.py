@@ -16,6 +16,7 @@ from typing import Any, Final
 
 from ahd import arcgis, parse
 from ahd.merge import Record, add_202, dedupe_lihtc
+from ahd.misplaced import split_misplaced
 from ahd.zips import build_zip_table, format_zip_table, read_gazetteer
 
 SCHEMA_VERSION: Final = 1
@@ -143,15 +144,16 @@ def run(
     # Subsidized places go first, so they win when both kinds match.
     subsidized, unmatched = dedupe_lihtc(subsidized, layers["lihtc"])
     public_housing, lihtc = dedupe_lihtc(layers["public_housing"], unmatched)
-    places = [*subsidized, *public_housing, *lihtc]
-    states = _by_state(places, layers["pha"])
-    _guard_totals(states, previous, accept_drop)
-    _reject_emails([*places, *layers["pha"]])
-
-    zip_table = build_zip_table(gazetteer, [*places, *layers["pha"]])
+    merged = [*subsidized, *public_housing, *lihtc]
+    zip_table = build_zip_table(gazetteer, [*merged, *layers["pha"]])
+    # Before the table is used to judge the places.
     old_zips = _read(paths.docs / ZIPS)
     old_zip_count = None if old_zips is None else len(old_zips.splitlines())
     guard("zips.csv", len(zip_table), old_zip_count)
+    places, misplaced = split_misplaced(merged, zip_table)
+    states = _by_state(places, layers["pha"])
+    _guard_totals(states, previous, accept_drop)
+    _reject_emails([*places, *layers["pha"]])
 
     files = _changed_files(paths.docs, states, format_zip_table(zip_table), now)
     gone = sorted(set(accept_drop) - {data.state for data in states})
@@ -172,6 +174,7 @@ def run(
             "subsidized": len(layers["lihtc"]) - len(unmatched),
             "publicHousing": len(unmatched) - len(lihtc),
         },
+        "misplaced": sorted(place["id"] for place in misplaced),
         "removedStates": removed,
         "phaOnlyStates": [state.state for state in states if not state.places],
         "layers": layer_stats,

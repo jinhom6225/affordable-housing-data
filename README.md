@@ -58,6 +58,7 @@ No header: `zip,lat,lon,state`, coordinates with 4 decimals. The state comes fro
 
 - Tax credit records are folded into a subsidized place, or else a public housing place, at the same address and ZIP code, or within 50 m with a matching name. The match is automatic and sometimes wrong. Different phases of one complex can end up as one place.
 - Records without a name, state or coordinates are left out.
+- Places more than 100 miles from every ZIP code of their own state are left out, because HUD gives a few the position of another state. The run statistics list them under `misplaced`.
 - Personal names and e-mail addresses of contacts are never requested from HUD.
 
 ## Guards
