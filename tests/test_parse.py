@@ -87,6 +87,11 @@ class ParseMultifamilyTest(unittest.TestCase):
         self.assertIsNone(place["phone"])
         self.assertIsNone(place["phoneSource"])
 
+    def test_personal_management_name_is_hidden(self) -> None:
+        place = parse_multifamily(multifamily_row(MGMT_AGENT_ORG_NAME="Jane Example"))
+        self.assertIsNone(place["mgmtName"])
+        self.assertEqual(place["phone"], "7168746070")
+
     def test_section_202_rows(self) -> None:
         places = [parse_multifamily(a) for a in fixture_rows("s202_page.json")]
         self.assertEqual(len(places), 20)

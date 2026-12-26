@@ -130,6 +130,25 @@ class RunTest(unittest.TestCase):
             self.run_build(rows, now=LATER)
         self.assertEqual(self.snapshot(), before)
 
+    def test_places_out_of_their_program_are_left_out(self) -> None:
+        rows = layer_rows()
+        ended = {"HAS_ACTIVE_ASSISTANCE_IND": "N"}
+        # In both layers: the Section 202 copy must not bring it back.
+        for key in ("multifamily", "s202"):
+            row = {**rows["multifamily"][0], "PROPERTY_ID": 99, **ended}
+            rows[key].append(row)
+        rows["lihtc"].append({**rows["lihtc"][0], "HUD_ID": "GONE", "NONPROG": "1"})
+        layers = self.run_build(rows)["layers"]
+        self.assertEqual(
+            {key: layers[key]["ended"] for key in ("multifamily", "s202", "lihtc")},
+            # One captured row has ended too, and is in both layers.
+            {"multifamily": 2, "s202": 2, "lihtc": 1},
+        )
+        published = "".join(p.read_text() for p in self.v1.glob("states/*.json"))
+        self.assertIn('"mf:800000040"', published)
+        self.assertNotIn('"mf:99"', published)
+        self.assertNotIn('"lihtc:GONE"', published)
+
     def test_misplaced_place_is_left_out(self) -> None:
         rows = layer_rows()
         source = next(r for r in rows["lihtc"] if r["PROJ_ST"] == "NJ")
@@ -250,7 +269,7 @@ class RunTest(unittest.TestCase):
     def test_email_in_an_allowed_column_fails(self) -> None:
         self.run_build()
         rows = layer_rows()
-        rows["multifamily"][0]["MGMT_AGENT_ORG_NAME"] = "jane.doe@example.org"
+        rows["multifamily"][0]["MGMT_AGENT_ORG_NAME"] = "jane.doe@example.org Inc"
         self.assert_guard_keeps_files(rows, "e-mail")
 
     def test_email_error_names_the_record_not_the_value(self) -> None:
@@ -259,7 +278,7 @@ class RunTest(unittest.TestCase):
             ("pha", "FORMAL_PARTICIPANT_NAME", "NJ071"),
         ):
             rows = layer_rows()
-            rows[key][0][field] = "jane.doe@example.org"
+            rows[key][0][field] = "jane.doe@example.org Inc"
             with self.subTest(layer=key), self.assertRaises(GuardError) as caught:
                 self.run_build(rows)
             self.assertIn(record_id, str(caught.exception))

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Final, TypedDict
 
-from ahd.normalize import client_group, normalize_phone
+from ahd.normalize import client_group, normalize_phone, organisation_name
 
 _COORDINATE_DECIMALS: Final = 5
 # Excludes the placeholders 0000, 8888 and 9999.
@@ -67,6 +67,16 @@ class Pha(TypedDict):
     programType: str | None
 
 
+def has_ended(a: dict[str, Any]) -> bool:
+    """Return whether HUD marks the row as no longer part of its program.
+
+    A subsidized property without active assistance charges ordinary rent. A tax
+    credit project with ``NONPROG`` is no longer monitored, mostly because its use
+    restrictions expired, so its rent may be ordinary too.
+    """
+    return a.get("HAS_ACTIVE_ASSISTANCE_IND") == "N" or a.get("NONPROG") == "1"
+
+
 def parse_multifamily(a: dict[str, Any]) -> Place | None:
     """Parse a Multifamily Assisted or Section 202 row."""
     property_id = _text(a.get("PROPERTY_ID"))
@@ -87,7 +97,7 @@ def parse_multifamily(a: dict[str, Any]) -> Place | None:
         assisted_units=_count(a.get("TOTAL_ASSISTED_UNIT_COUNT")),
         phone=phone,
         phone_source=source,
-        mgmt_name=_text(a.get("MGMT_AGENT_ORG_NAME")),
+        mgmt_name=organisation_name(a.get("MGMT_AGENT_ORG_NAME")),
     )
 
 

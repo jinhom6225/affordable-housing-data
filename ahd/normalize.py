@@ -17,6 +17,32 @@ _STOPWORDS: Final = frozenset(
     "APTS APARTMENTS APARTMENT APT LP LLC INC THE OF HOUSING HOMES EHP".split()
 )
 
+_CARE_OF: Final = re.compile(r"\bc/o\b", re.IGNORECASE)
+# Words that a person's name does not have. "Trust" and "Estate" alone are left
+# out: they also name the trust or the estate of one person.
+_ORGANISATION: Final = re.compile(
+    r"\b(?:REAL ESTATE|"
+    + "|".join(
+        """
+        AFFORDABLE AGENCY AGING ALLIANCE APARTMENT APARTMENTS APTS ARC ASSET ASSETS
+        ASSOC ASSOCIATES ASSOCIATION AUTHORITY BEHAVIORAL BOARD CARE CATHOLIC CENTER
+        CENTERS CENTRE CHARITIES CHRISTIAN CHURCH CITY CLUB CO COMMISSION COMMUNITIES
+        COMMUNITY COMPANIES COMPANY CONSULTING COOPERATIVE CORP CORPORATION COUNCIL
+        COUNTY DEPARTMENT DEVELOPERS DEVELOPMENT DISABILITIES DISTRICT ENTERPRISE
+        ENTERPRISES EQUITIES ESTATES FOUNDATION FUND GROUP HA HDFC HEALTH HEALTHCARE
+        HOLDING HOLDINGS HOME HOMES HOSPITAL HOUSING HRA HSG INC INCORPORATED
+        INSTITUTE INTERNATIONAL INVESTMENT INVESTMENTS INVESTORS LIMITED LIVING LLC
+        LLP LP LTD LUTHERAN MANAGEMENT MANAGERS MANOR METHODIST MGMT MGT MHA
+        MINISTRIES MINISTRY MORTGAGE NATIONAL NETWORK ORGANIZATION PARTNERS
+        PARTNERSHIP PLAZA PROGRAM PROGRAMS PROPERTIES PROPERTY REALTORS REALTY
+        REDEVELOPMENT RENTAL RENTALS RESIDENCE RESIDENCES RESIDENTIAL RESOURCES
+        RETIREMENT RHA SENIOR SENIORS SERVICE SERVICES SOCIETY SOLUTIONS TERRACE
+        TOWER TOWERS TOWN UNITED UNIVERSITY VILLAGE VOLUNTEERS YMCA YWCA
+        """.split()
+    )
+    + r")\b"
+)
+
 
 def normalize_phone(raw: str | None) -> str | None:
     """Return the ten digits of a US phone number, without any extension.
@@ -38,6 +64,20 @@ def normalize_phone(raw: str | None) -> str | None:
 def client_group(raw: str | None) -> str | None:
     """Map ``CLIENT_GROUP_TYPE`` to elderly, disabled, family or ``None``."""
     return _CLIENT_GROUPS.get((raw or "").strip())
+
+
+def organisation_name(name: str | None) -> str | None:
+    """Return the name of an organisation, or ``None`` for anything else.
+
+    HUD's column for the management organisation also holds names of private
+    landlords. Only a name with a word such as ``Inc`` or ``Housing`` passes, so
+    a few organisations are hidden too. Anything after ``c/o`` is cut.
+    """
+    kept = _CARE_OF.split(name or "", maxsplit=1)[0].strip()
+    upper = kept.upper()
+    # "L.L.C." needs its periods dropped, "Co.Inc." needs them as separators.
+    words = f"{upper.replace('.', '')} {upper.replace('.', ' ')}"
+    return kept if _ORGANISATION.search(words) else None
 
 
 def norm_address(addr: str | None) -> str:

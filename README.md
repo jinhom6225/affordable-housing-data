@@ -44,7 +44,7 @@ Each place:
 | `yearPlacedInService` | Year or `null` (LIHTC only) |
 | `phone` | Ten digits or `null` |
 | `phoneSource` | `site`, `mgmt` (management company) or `null` |
-| `mgmtName` | Management company or `null` |
+| `mgmtName` | Management company or `null`; also `null` if the name does not look like an organisation |
 | `alsoLihtc` | `true` if a tax credit record for the same building was folded into this place |
 | `phaCode` | `code` of the housing authority or `null` (public housing only) |
 
@@ -57,9 +57,10 @@ No header: `zip,lat,lon,state`, coordinates with 4 decimals. The state comes fro
 ## How the data is made
 
 - Tax credit records are folded into a subsidized place, or else a public housing place, at the same address and ZIP code, or within 50 m with a matching name. The match is automatic and sometimes wrong. Different phases of one complex can end up as one place.
+- Subsidized places without active assistance and tax credit places that HUD marks as no longer monitored (`NONPROG`) are left out, because their rent may be ordinary. The run statistics count them as `ended`.
 - Records without a name, state or coordinates are left out.
 - Places more than 100 miles from every ZIP code of their own state are left out, because HUD gives a few the position of another state. The run statistics list them under `misplaced`.
-- Personal names and e-mail addresses of contacts are never requested from HUD.
+- Columns for the names and e-mail addresses of contacts are never requested from HUD. Its column for the management organisation also holds some names of private landlords; those are removed.
 
 ## Guards
 

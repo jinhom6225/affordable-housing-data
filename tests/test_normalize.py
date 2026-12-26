@@ -6,7 +6,13 @@ import unittest
 
 import support  # noqa: F401  (puts the repo root on sys.path)
 
-from ahd.normalize import client_group, name_tokens, norm_address, normalize_phone
+from ahd.normalize import (
+    client_group,
+    name_tokens,
+    norm_address,
+    normalize_phone,
+    organisation_name,
+)
 
 
 class NormalizePhoneTest(unittest.TestCase):
@@ -82,6 +88,44 @@ class NameTokensTest(unittest.TestCase):
 
     def test_missing(self) -> None:
         self.assertEqual(name_tokens(None), frozenset())
+
+
+class OrganisationNameTest(unittest.TestCase):
+    def test_organisations_are_kept(self) -> None:
+        for name in (
+            "Beechwood Continuing Care, Inc.",
+            "RA Management LLC",
+            "HOUSING AUTHORITY OF THE CITY OF X",
+            "Example Partners, L.L.C.",
+            "Morrow Realty Co.Inc.",
+            "PINE RIVER HRA",
+            "Hudson Real Estate",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(organisation_name(name), name)
+
+    def test_personal_names_are_hidden(self) -> None:
+        for name in (
+            "Jane Q. Example",
+            "JANEEXAMPLE",
+            "Jane Example and John P. Example",
+            "JOHN B.EXAMPLE, GENERAL PARTNER",
+            "Jane Example (Estate of John Example)",
+            "Jane L Example Trust",
+            "The Jane Example Family Trust, dated March 2",
+            "Coey Example",
+            None,
+            "  ",
+        ):
+            with self.subTest(name=name):
+                self.assertIsNone(organisation_name(name))
+
+    def test_person_after_care_of_is_cut(self) -> None:
+        self.assertEqual(
+            organisation_name("Square Partnership c/o Jane Example"),
+            "Square Partnership",
+        )
+        self.assertIsNone(organisation_name("Jane Example c/o Example LLC"))
 
 
 if __name__ == "__main__":

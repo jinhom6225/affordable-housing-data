@@ -18,8 +18,9 @@ PAGE_PAUSE_SECONDS: Final = 1
 # The largest layer needs about 26 pages; more means the server is not paging.
 MAX_PAGES: Final = 100
 
-# Personal names and e-mail columns are never requested: every list below is an
-# explicit allow-list.
+# Columns for personal names and e-mail addresses are never requested: every list
+# below is an explicit allow-list. MGMT_AGENT_ORG_NAME still holds some personal
+# names, which organisation_name() removes.
 _MULTIFAMILY_FIELDS: Final = (
     "PROPERTY_ID",
     "PROPERTY_NAME_TEXT",
@@ -32,6 +33,7 @@ _MULTIFAMILY_FIELDS: Final = (
     "CLIENT_GROUP_TYPE",
     "TOTAL_UNIT_COUNT",
     "TOTAL_ASSISTED_UNIT_COUNT",
+    "HAS_ACTIVE_ASSISTANCE_IND",
     "PROPERTY_ON_SITE_PHONE_NUMBER",
     "MGMT_AGENT_ORG_NAME",
     "MGMT_CONTACT_MAIN_PHN_NBR",
@@ -66,6 +68,7 @@ LAYERS: Final[dict[str, LayerSpec]] = {
             "N_UNITS",
             "LI_UNITS",
             "YR_PIS",
+            "NONPROG",
         ),
         2000,
     ),

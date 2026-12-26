@@ -186,8 +186,11 @@ def _clean_layer(key: str, rows: list[Record]) -> tuple[list[Record], dict[str, 
     id_field = "code" if key == "pha" else "id"
     kept: dict[str, Record] = {}
     other_states: Counter[str] = Counter()
-    skipped = duplicates = 0
+    ended = skipped = duplicates = 0
     for row in rows:
+        if parse.has_ended(row):
+            ended += 1
+            continue
         record = _PARSERS[key](row)
         if record is None:
             skipped += 1
@@ -201,6 +204,7 @@ def _clean_layer(key: str, rows: list[Record]) -> tuple[list[Record], dict[str, 
     return list(kept.values()), {
         "fetched": len(rows),
         "kept": len(kept),
+        "ended": ended,
         "skipped": skipped,
         "duplicates": duplicates,
         "otherStates": dict(sorted(other_states.items())),
